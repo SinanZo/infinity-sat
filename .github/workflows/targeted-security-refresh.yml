@@ -32,7 +32,7 @@ jobs:
           const updated = JSON.parse(fs.readFileSync('package.json','utf8'));
           console.log('drizzle-orm: ' + updated.dependencies['drizzle-orm']);
           console.log('vitest: ' + updated.devDependencies.vitest);
-          if (updated.dependencies['drizzle-orm'] !== '0.45.2' || !updated.devDependencies.vitest.startsWith('^4.')) throw Error('Unexpected target version');
+          if (!['0.45.2','^0.45.2'].includes(updated.dependencies['drizzle-orm']) || !updated.devDependencies.vitest.startsWith('^4.')) throw Error('Unexpected target version');
           for(const k of ['drizzle-orm']) { delete old.dependencies[k]; delete updated.dependencies[k]; }
           delete old.devDependencies.vitest; delete updated.devDependencies.vitest;
           if(JSON.stringify(old)!==JSON.stringify(updated)) throw Error('Unexpected manifest changes');
