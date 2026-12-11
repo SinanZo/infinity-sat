@@ -1,0 +1,68 @@
+name: Targeted security dependency candidate
+on:
+  push:
+    branches: [fix/dependency-refresh-v35]
+    paths: ['.github/workflows/targeted-security-refresh.yml']
+permissions:
+  contents: write
+jobs:
+  refresh:
+    if: github.repository == 'SinanZo/infinity-sat' && github.ref == 'refs/heads/fix/dependency-refresh-v35'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --global pnpm@10.4.1 --ignore-scripts --no-audit --no-fund
+      - name: Resolve specific direct dependency upgrades
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm add drizzle-orm@0.45.2 --save-exact --lockfile-only --ignore-scripts
+          pnpm add -D vitest@^4 --lockfile-only --ignore-scripts
+          pnpm install --lockfile-only --frozen-lockfile --ignore-scripts
+          git diff --exit-code -- . ':!package.json' ':!pnpm-lock.yaml'
+          node <<'NODE'
+          const fs = require('node:fs'), cp = require('node:child_process');
+          const old = JSON.parse(cp.execFileSync('git',['show','HEAD:package.json'],{encoding:'utf8'}));
+          const updated = JSON.parse(fs.readFileSync('package.json','utf8'));
+          console.log('drizzle-orm: ' + updated.dependencies['drizzle-orm']);
+          console.log('vitest: ' + updated.devDependencies.vitest);
+          if (updated.dependencies['drizzle-orm'] !== '0.45.2' || !updated.devDependencies.vitest.startsWith('^4.')) throw Error('Unexpected target version');
+          for(const k of ['drizzle-orm']) { delete old.dependencies[k]; delete updated.dependencies[k]; }
+          delete old.devDependencies.vitest; delete updated.devDependencies.vitest;
+          if(JSON.stringify(old)!==JSON.stringify(updated)) throw Error('Unexpected manifest changes');
+          NODE
+          pnpm audit --json > "$RUNNER_TEMP/audit.json" || true
+          node - "$RUNNER_TEMP/audit.json" <<'NODE'
+          const a = JSON.parse(require('fs').readFileSync(process.argv[2],'utf8'));
+          const c = a.metadata?.vulnerabilities;
+          if (!c || a.error) throw Error('Missing audit evidence');
+          for(const k of ['info','low','moderate','high','critical']) {
+            if(!Number.isInteger(c[k]) || c[k]<0) throw Error('Invalid count');
+            console.log(k+': '+c[k]);
+          }
+          console.log('total: '+['info','low','moderate','high','critical'].reduce((s,k)=>s+c[k],0));
+          for(const item of Object.values(a.advisories??{})) {
+            if(['high','critical'].includes(item.severity)) console.log(JSON.stringify({module:item.module_name,severity:item.severity,vulnerable:item.vulnerable_versions,patched:item.patched_versions,id:item.github_advisory_id??item.id}));
+          }
+          if(c.high>29 || c.critical>3) throw Error('Security regression');
+          NODE
+      - name: Save candidate to current repair branch only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git add package.json pnpm-lock.yaml
+          if git diff --cached --quiet; then exit 1; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'fix: stage Drizzle and Vitest security upgrades'
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin HEAD:refs/heads/fix/dependency-refresh-v35
